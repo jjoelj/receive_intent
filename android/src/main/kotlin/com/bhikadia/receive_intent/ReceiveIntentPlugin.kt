@@ -34,8 +34,12 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
     private var initialIntentMap: Map<String, Any?>? = null
     private var latestIntentMap: Map<String, Any?>? = null
     private var initialIntent = true
+    private var initialIntentRead = false
+    private val pendingIntentMaps = mutableListOf<Map<String, Any?>>()
 
-    private fun handleIntent(intent: Intent, fromPackageName: String?) {
+    /// [isNew] is true for intents delivered through `onNewIntent`. When Android restores a killed activity, one
+    /// arrives right after the activity's old intent, before Dart has started.
+    private fun handleIntent(intent: Intent, fromPackageName: String?, isNew: Boolean = false) {
         // Log.e("ReceiveIntentPlugin", "intent: $intent")
         // val decodeData = intent.extras?.get("com.symbol.datawedge.decode_data")
         // Log.e("ReceiveIntentPlugin", "decodeData: $decodeData")
@@ -50,12 +54,15 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
                 "extra" to intent.extras?.let { bundleToJSON(it).toString() }
         )
         // Log.e("ReceiveIntentPlugin", "intentMap: $intentMap")
-        if (initialIntent) {
+        val sink = eventSink
+        if (initialIntent || (isNew && sink == null && !initialIntentRead)) {
             initialIntentMap = intentMap
             initialIntent = false
+        } else if (isNew && sink == null) {
+            pendingIntentMaps.add(intentMap)
         }
         latestIntentMap = intentMap
-        eventSink?.success(latestIntentMap)
+        sink?.success(latestIntentMap)
     }
 
     private fun setResult(result: Result, resultCode: Int?, data: String?, shouldFinish: Boolean?) {
@@ -88,6 +95,7 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
     override fun onMethodCall(@NonNull call: MethodCall, @NonNull result: Result) {
         when (call.method) {
             "getInitialIntent" -> {
+                initialIntentRead = true
                 result.success(initialIntentMap)
             }
             "setResult" -> {
@@ -101,6 +109,9 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
 
     override fun onListen(arguments: Any?, events: EventSink?) {
         eventSink = events
+        if (events == null) return
+        pendingIntentMaps.forEach { events.success(it) }
+        pendingIntentMaps.clear()
     }
 
     override fun onCancel(arguments: Any?) {
@@ -116,7 +127,7 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
         activity = binding.activity
         binding.addOnNewIntentListener(fun(intent: Intent?): Boolean {
             // Log.e("addOnNewIntentListener", "intent: $intent")
-            intent?.let { handleIntent(it, binding.activity.callingActivity?.packageName) }
+            intent?.let { handleIntent(it, binding.activity.callingActivity?.packageName, isNew = true) }
             return false;
         })
         handleIntent(binding.activity.intent, binding.activity.callingActivity?.packageName)
@@ -129,7 +140,7 @@ class ReceiveIntentPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Strea
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         activity = binding.activity
         binding.addOnNewIntentListener(fun(intent: Intent?): Boolean {
-            intent?.let { handleIntent(it, binding.activity.callingActivity?.packageName) }
+            intent?.let { handleIntent(it, binding.activity.callingActivity?.packageName, isNew = true) }
             return false;
         })
         handleIntent(binding.activity.intent, binding.activity.callingActivity?.packageName)
